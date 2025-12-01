@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Particle Text Assembler — Surprise!</title>
+<style>
+  :root{
+    --bg1:#0f172a; --bg2:#0b1221;
+    --glass: rgba(255,255,255,0.04);
+    --accent: linear-gradient(90deg,#7c3aed,#06b6d4);
+  }
+  html,body{height:100%;margin:0;font-family:Inter,ui-sans-serif,system-ui,Segoe UI,Roboto,'Helvetica Neue',Arial}
+  body{background:radial-gradient(1200px 600px at 10% 20%, rgba(99,102,241,0.12), transparent), radial-gradient(800px 400px at 90% 80%, rgba(6,182,212,0.06), transparent), linear-gradient(180deg,var(--bg1),var(--bg2)); color:#e6eef8; display:flex; align-items:center; justify-content:center}
+
+  .stage{width:min(1100px,95vw); height:min(700px,86vh); border-radius:18px; backdrop-filter: blur(8px); background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01)); box-shadow: 0 10px 30px rgba(2,6,23,0.6); display:grid; grid-template-columns:1fr 380px; overflow:hidden}
+
+  /* left: canvas */
+  .left{position:relative; padding:18px}
+  canvas{width:100%; height:100%; display:block; border-radius:12px; background: linear-gradient(135deg, rgba(255,255,255,0.00), rgba(0,0,0,0.08)); box-shadow: inset 0 0 80px rgba(0,0,0,0.35)}
+
+  /* right: controls */
+  .controls{padding:22px; display:flex; flex-direction:column; gap:14px}
+  h1{margin:0 0 6px 0; font-size:20px; letter-spacing:0.4px}
+  label{font-size:13px; opacity:0.85}
+  .card{background:var(--glass); border-radius:12px; padding:12px; box-shadow: 0 6px 18px rgba(2,6,23,0.5)}
+
+  input[type=text]{width:100%; padding:10px 12px; border-radius:8px; border:1px solid rgba(255,255,255,0.06); background:transparent; color:inherit}
+  input[type=range]{width:100%}
+  .row{display:flex; gap:8px}
+  button{cursor:pointer;border:0;padding:10px 12px;border-radius:10px;background:transparent;color:inherit;border:1px solid rgba(255,255,255,0.06)}
+  .btn-primary{background:var(--accent); color:#021124; border:0; font-weight:600}
+  small{opacity:0.8}
+  footer{margin-top:auto;font-size:12px; text-align:center; opacity:0.7}
+
+  /* responsive */
+  @media (max-width:900px){ .stage{grid-template-columns:1fr} .controls{order:2} .left{order:1} }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <div class="left card">
+      <canvas id="c"></canvas>
+    </div>
+    <aside class="controls">
+      <div>
+        <h1>Particle Text Assembler ✨</h1>
+        <small>Yozgan matningiz zarrachalarga ajraladi va ekranda yig'iladi. Sichqoncha bilan o'ynang — ularni hayratda qoldiring!</small>
+      </div>
+
+      <div class="card">
+        <label>Matn</label>
+        <input id="text" type="text" value="Salom, Xasanboy!" maxlength="60">
+      </div>
+
+      <div class="card">
+        <label>Particle soni (sampling)</label>
+        <input id="density" type="range" min="2" max="8" value="4">
+        <small id="densityVal">Sampling: 4</small>
+      </div>
+
+      <div class="card">
+        <label>Zarrachalar hajmi</label>
+        <input id="size" type="range" min="0.6" max="4.2" step="0.1" value="1.8">
+        <small id="sizeVal">Size: 1.8</small>
+      </div>
+
+      <div class="card row">
+        <button id="rebuild" class="btn-primary">Qayta yaratilish</button>
+        <button id="randomize">Rang tasodiflash</button>
+      </div>
+
+      <div class="card">
+        <label>Effektlar</label>
+        <div class="row">
+          <button id="repel">Repel on</button>
+          <button id="float">Float mode</button>
+        </div>
+      </div>
+
+      <footer>Mouse: torting/teginib sinov qiling • Press <code>Enter</code> to rebuild</footer>
+    </aside>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: true });
+  let W, H, particles = [], pixelData = [], settings = {}, off;
+
+  const elText = document.getElementById('text');
+  const elDensity = document.getElementById('density');
+  const elDensityVal = document.getElementById('densityVal');
+  const elSize = document.getElementById('size');
+  const elSizeVal = document.getElementById('sizeVal');
+
+  function resize(){
+    canvas.width = Math.floor((W = canvas.clientWidth) * devicePixelRatio);
+    canvas.height = Math.floor((H = canvas.clientHeight) * devicePixelRatio);
+    ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);
+    buildText();
+  }
+
+  window.addEventListener('resize', debounce(resize, 120));
+
+  // offscreen to render text
+  off = document.createElement('canvas');
+  const offCtx = off.getContext('2d');
+
+  function buildText(){
+    // prepare offscreen
+    const text = elText.value || 'Hello';
+    const fontSize = Math.max(40, Math.min(220, Math.floor(canvas.clientWidth / (text.length+1) * 0.9)));
+    off.width = Math.floor(canvas.clientWidth * devicePixelRatio);
+    off.height = Math.floor(canvas.clientHeight * devicePixelRatio);
+    offCtx.clearRect(0,0,off.width, off.height);
+    offCtx.fillStyle = '#fff';
+    offCtx.textAlign = 'center';
+    offCtx.textBaseline = 'middle';
+    offCtx.font = `bold ${fontSize*devicePixelRatio}px ui-sans-serif, system-ui`;
+    offCtx.fillText(text, off.width/2, off.height/2);
+
+    const img = offCtx.getImageData(0,0, off.width, off.height).data;
+    pixelData = [];
+    const step = parseInt(elDensity.value,10);
+    for(let y=0; y<off.height; y+=step){
+      for(let x=0; x<off.width; x+=step){
+        const idx = (y*off.width + x) * 4;
+        if(img[idx+3] > 128){ // alpha >50%
+          pixelData.push({x: x / devicePixelRatio, y: y / devicePixelRatio});
+        }
+      }
+    }
+
+    // create particles to match pixelData length
+    syncParticles();
+  }
+
+  function syncParticles(){
+    const targetCount = pixelData.length;
+    // add or remove
+    while(particles.length < targetCount){
+      particles.push(new Particle(Math.random()*canvas.clientWidth, Math.random()*canvas.clientHeight));
+    }
+    while(particles.length > targetCount){ particles.pop(); }
+
+    // assign targets
+    for(let i=0;i<particles.length;i++){
+      const p = particles[i];
+      const t = pixelData[i];
+      p.tx = t.x; p.ty = t.y;
+      // give slight jitter offset
+      p.homeX = p.tx + (Math.random()-0.5)*2;
+      p.homeY = p.ty + (Math.random()-0.5)*2;
+    }
+  }
+
+  class Particle{
+    constructor(x,y){
+      this.x = x; this.y = y; this.vx = (Math.random()-0.5)*3; this.vy = (Math.random()-0.5)*3;
+      this.tx = x; this.ty = y; this.homeX = x; this.homeY = y;
+      this.size = parseFloat(elSize.value);
+      this.h = Math.floor(Math.random()*360);
+      this.s = 80; this.l = 56;
+    }
+    update(){
+      // spring to target
+      const ax = (this.homeX - this.x) * 0.08;
+      const ay = (this.homeY - this.y) * 0.08;
+      this.vx += ax; this.vy += ay;
+      // damping
+      this.vx *= 0.86; this.vy *= 0.86;
+
+      // mouse repulsion
+      if(mouse.active){
+        const dx = this.x - mouse.x; const dy = this.y - mouse.y;
+        const d2 = dx*dx + dy*dy;
+        const minR = 60;
+        if(d2 < minR*minR){
+          const f = (1 - d2/(minR*minR)) * 6;
+          this.vx += (dx / (Math.sqrt(d2)+0.001)) * f;
+          this.vy += (dy / (Math.sqrt(d2)+0.001)) * f;
+        }
+      }
+
+      // integrate
+      this.x += this.vx; this.y += this.vy;
+
+      // easing towards true target slowly
+      this.homeX += (this.tx - this.homeX) * 0.02;
+      this.homeY += (this.ty - this.homeY) * 0.02;
+
+      // size follow
+      this.size = parseFloat(elSize.value);
+    }
+    draw(ctx){
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.size, 0, Math.PI*2);
+      ctx.fillStyle = `hsl(${this.h}deg ${this.s}% ${this.l}%)`;
+      ctx.fill();
+    }
+  }
+
+  const mouse = {x:0,y:0,active:false};
+  canvas.addEventListener('mousemove', e => { const r = canvas.getBoundingClientRect(); mouse.x = (e.clientX - r.left); mouse.y = (e.clientY - r.top); mouse.active = true; });
+  canvas.addEventListener('mouseleave', ()=> mouse.active = false);
+  canvas.addEventListener('mousedown', ()=>{ // burst
+    for(let i=0;i<particles.length;i++){
+      particles[i].vx += (Math.random()-0.5)*14; particles[i].vy += (Math.random()-0.5)*14;
+    }
+  });
+
+  // controls
+  document.getElementById('rebuild').addEventListener('click', buildText);
+  document.getElementById('randomize').addEventListener('click', ()=>{
+    for(const p of particles) p.h = Math.floor(Math.random()*360);
+  });
+  document.getElementById('repel').addEventListener('click', (e)=>{ e.target.textContent = e.target.textContent.includes('on') ? 'Repel off' : 'Repel on'; mouse.active = !mouse.active });
+  document.getElementById('float').addEventListener('click', (e)=>{ e.target.textContent = e.target.textContent.includes('mode') ? 'Float off' : 'Float mode'; toggleFloatMode(); });
+
+  elDensity.addEventListener('input', ()=>{ elDensityVal.textContent = 'Sampling: '+elDensity.value; debounce(buildText,120)(); });
+  elSize.addEventListener('input', ()=>{ elSizeVal.textContent = 'Size: '+elSize.value; });
+  elText.addEventListener('keyup', (e)=>{ if(e.key === 'Enter') buildText(); });
+
+  // float mode: particles slowly wander
+  let floatMode = false;
+  function toggleFloatMode(){ floatMode = !floatMode; if(floatMode){ for(const p of particles) p.float = true; } else { for(const p of particles) p.float = false; } }
+
+  function animate(){
+    ctx.clearRect(0,0,canvas.clientWidth, canvas.clientHeight);
+    // faint trails
+    ctx.fillStyle = 'rgba(2,6,23,0.18)';
+    ctx.fillRect(0,0,canvas.clientWidth, canvas.clientHeight);
+
+    // update and draw
+    for(let i=0;i<particles.length;i++){
+      const p = particles[i];
+      if(floatMode){ p.homeX += Math.sin((i+Date.now()/4000)+i) * 0.2; p.homeY += Math.cos((i+Date.now()/4000)+i) * 0.2; }
+      p.update();
+      p.draw(ctx);
+    }
+
+    requestAnimationFrame(animate);
+  }
+
+  // helpers
+  function debounce(fn, t=100){ let to; return (...a)=>{ clearTimeout(to); to = setTimeout(()=>fn(...a), t); }}
+
+  // init
+  function init(){
+    resize();
+    // set some nice initial particle colors
+    for(let i=0;i<300;i++){
+      const p = new Particle(Math.random()*canvas.clientWidth, Math.random()*canvas.clientHeight);
+      p.h = Math.floor((i/300)*320);
+      particles.push(p);
+    }
+    buildText();
+    animate();
+  }
+
+  // expose to window for console debugging
+  window.particlesApp = { init };
+  init();
+})();
+</script>
+</body>
+</html>
